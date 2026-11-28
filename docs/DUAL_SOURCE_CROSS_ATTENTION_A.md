@@ -49,3 +49,26 @@ This candidate simultaneously introduces shallow values and a projected deep
 skip. Its comparison with the previous A measures their combined effect, not
 individual causal contributions. It cannot guarantee retaining Kvasir accuracy.
 Separate ablations are needed before attributing any improvement to either path.
+
+## Remove only the G skip
+
+New config: `configs/polyp_pvt_slots_three_head_dual_source_no_g_skip.yaml`.
+Both A stages select `dual_source_no_g_skip`; `context_skip` is not constructed,
+so there are no unused projection parameters. New formula:
+
+```
+Y = X + PWout(cat(W Vx, W Vg))
+```
+
+Q/K, both value streams, shared weights, original B/C, three heads and training
+settings remain unchanged. The previous dual-skip class defaults/configuration
+and its checkpoints remain supported. Independent output directory prevents
+overwriting either earlier run.
+
+```bash
+medsam train-polyp-pvt --config configs/polyp_pvt_slots_three_head_dual_source_no_g_skip.yaml
+```
+
+Start fresh from the same pretrained encoder and seed for the controlled
+comparison; do not resume the trained dual-skip checkpoint. Use this new config
+for prediction too. This isolates removal of the G skip; performance is unknown.

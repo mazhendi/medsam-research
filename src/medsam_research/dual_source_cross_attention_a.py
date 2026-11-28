@@ -13,10 +13,12 @@ class DualSourceCrossAttentionA(MultiscaleCrossAttentionA):
     Q/K preparation is identical to MultiscaleCrossAttentionA. W is computed
     once per head and shared by both value streams. No learned residual scales.
     """
-    def __init__(self, channels, context_channels, width=32, heads=4):
+    def __init__(self, channels, context_channels, width=32, heads=4, context_residual=True):
         super().__init__(channels, context_channels, width, heads)
         self.shallow_value = nn.Conv2d(channels, width, 1)
-        self.context_skip = nn.Conv2d(context_channels, channels, 1)
+        self.context_residual = context_residual
+        if context_residual:
+            self.context_skip = nn.Conv2d(context_channels, channels, 1)
         self.output = nn.Conv2d(2*width, channels, 1)
 
     def dual_attention(self, q, k, vx, vg):
@@ -48,5 +50,7 @@ class DualSourceCrossAttentionA(MultiscaleCrossAttentionA):
             result=checkpoint(self.dual_attention,q,k,vx,vg,use_reentrant=False)
         else:
             result=self.dual_attention(q,k,vx,vg)
-        skip=F.interpolate(self.context_skip(context),size=x.shape[-2:],mode='bilinear',align_corners=False)
-        return x + skip + self.output(result)
+        if self.context_residual:
+            skip=F.interpolate(self.context_skip(context),size=x.shape[-2:],mode='bilinear',align_corners=False)
+            return x + skip + self.output(result)
+        return x + self.output(result)
