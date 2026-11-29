@@ -13,8 +13,13 @@ from .abc_decoder import ChannelSpatialC, LocalMambaB, SpatialContextA, validate
 def validate_slot_options(options):
     if not isinstance(options, dict):
         raise ValueError("slots must be a mapping")
-    if options.get("b_variant", "original") not in {"original", "cross_scale_b1", "shared_mamba", "dual_axis", "multiscale_readwrite", "dual_statistic", "progressive_concat", "interleaved_multiscale"}:
-        raise ValueError("b_variant must be original, cross_scale_b1, shared_mamba, dual_axis, multiscale_readwrite, dual_statistic, progressive_concat or interleaved_multiscale")
+    if options.get("b_variant", "original") not in {"original", "cross_scale_b1", "shared_mamba", "dual_axis", "multiscale_readwrite", "dual_statistic", "progressive_concat", "interleaved_multiscale", "local_state_coupled"}:
+        raise ValueError("b_variant must be original, cross_scale_b1, shared_mamba, dual_axis, multiscale_readwrite, dual_statistic, progressive_concat, interleaved_multiscale or local_state_coupled")
+    if options.get("b_variant", "original") == "local_state_coupled":
+        if not options.get("b", False) or options.get("ablation", "none") == "wo_b":
+            raise ValueError("local_state_coupled requires B enabled")
+        if not options.get("b_residual", False) or options.get("b_scan", "raster") != "raster":
+            raise ValueError("local_state_coupled requires b_residual=True and raster scan")
     if options.get("b_variant", "original") == "interleaved_multiscale":
         if not options.get("b", False) or options.get("ablation", "none") == "wo_b":
             raise ValueError("interleaved_multiscale requires B enabled")
@@ -50,26 +55,26 @@ def validate_slot_options(options):
             raise ValueError("progressive_concat requires B enabled (not wo_b)")
         if options.get("b_residual", False) or options.get("b_scan", "raster") != "raster":
             raise ValueError("progressive_concat requires b_residual=False and b_scan=raster")
-    if options.get("c_variant", "original") not in {"original", "bidirectional_local"}:
-        raise ValueError("c_variant must be original or bidirectional_local")
+    if options.get("c_variant", "original") not in {"original", "bidirectional_local", "bidirectional_neighborhood"}:
+        raise ValueError("c_variant must be original, bidirectional_local or bidirectional_neighborhood")
     if options.get("c_variant", "original") != "original":
         if not options.get("c", False) or options.get("ablation", "none") == "wo_c":
-            raise ValueError("bidirectional_local requires C enabled (not wo_c)")
+            raise ValueError("non-original C requires C enabled (not wo_c)")
     ablation = options.get("ablation", "none")
     if ablation not in {"none", "wo_a", "wo_b", "wo_c"}:
         raise ValueError("ablation must be none, wo_a, wo_b or wo_c")
     if ablation != "none":
         if not all(options.get(k, False) for k in ("a", "a_f2", "b", "c", "deep_supervision")) or options.get("cfm", True):
             raise ValueError("w/o ablations require full A/B/C, a_f2, three heads and cfm=False")
-    if options.get("a1_variant", "original") not in {"original", "balanced_star", "dual_stream_gated", "multiscale_spatial", "multiscale_spatial_no_scale", "original_mlp", "directional_context", "multiscale_cross_attention", "dual_source_cross_attention", "dual_source_no_g_skip", "joint_key_cross_attention", "adaptive_scale"}:
-        raise ValueError("a1_variant must be original, balanced_star, dual_stream_gated, multiscale_spatial, multiscale_spatial_no_scale, original_mlp, directional_context, multiscale_cross_attention, dual_source_cross_attention, dual_source_no_g_skip, joint_key_cross_attention or adaptive_scale")
+    if options.get("a1_variant", "original") not in {"original", "balanced_star", "dual_stream_gated", "multiscale_spatial", "multiscale_spatial_no_scale", "original_mlp", "directional_context", "multiscale_cross_attention", "dual_source_cross_attention", "dual_source_no_g_skip", "joint_key_cross_attention", "adaptive_scale", "regional_scale"}:
+        raise ValueError("a1_variant must be original, balanced_star, dual_stream_gated, multiscale_spatial, multiscale_spatial_no_scale, original_mlp, directional_context, multiscale_cross_attention, dual_source_cross_attention, dual_source_no_g_skip, joint_key_cross_attention, adaptive_scale or regional_scale")
     if options.get("a1_variant", "original") != "original":
         if not options.get("a", False):
             raise ValueError("non-original A1 requires a=True")
         if options.get("a_residual", False):
             raise ValueError("Set a_residual=False for non-original A1; multiscale_spatial already has two intrinsic residuals")
-    if options.get("a2_variant", "original") not in {"original", "balanced_star", "dual_stream_gated", "multiscale_spatial", "multiscale_spatial_no_scale", "original_mlp", "directional_context", "multiscale_cross_attention", "dual_source_cross_attention", "dual_source_no_g_skip", "joint_key_cross_attention", "adaptive_scale"}:
-        raise ValueError("a2_variant must be original, balanced_star, dual_stream_gated, multiscale_spatial, multiscale_spatial_no_scale, original_mlp, directional_context, multiscale_cross_attention, dual_source_cross_attention, dual_source_no_g_skip, joint_key_cross_attention or adaptive_scale")
+    if options.get("a2_variant", "original") not in {"original", "balanced_star", "dual_stream_gated", "multiscale_spatial", "multiscale_spatial_no_scale", "original_mlp", "directional_context", "multiscale_cross_attention", "dual_source_cross_attention", "dual_source_no_g_skip", "joint_key_cross_attention", "adaptive_scale", "regional_scale"}:
+        raise ValueError("a2_variant must be original, balanced_star, dual_stream_gated, multiscale_spatial, multiscale_spatial_no_scale, original_mlp, directional_context, multiscale_cross_attention, dual_source_cross_attention, dual_source_no_g_skip, joint_key_cross_attention, adaptive_scale or regional_scale")
     if options.get("a2_variant", "original") != "original":
         if not options.get("a_f2", False):
             raise ValueError("non-original A2 requires a_f2=True")
@@ -164,7 +169,10 @@ class PolypPVTSlots(nn.Module):
             else:
                 self.aligned_fusion = AlignedConcatFusion(width)
         if a:
-            if a1_variant == "adaptive_scale":
+            if a1_variant == "regional_scale":
+                from .regional_coupled_abc import RegionalScaleA
+                self.cim = RegionalScaleA(64)
+            elif a1_variant == "adaptive_scale":
                 from .adaptive_scale_a import AdaptiveScaleA
                 self.cim = AdaptiveScaleA(64, expansion=2)
             elif a1_variant == "joint_key_cross_attention":
@@ -202,7 +210,10 @@ class PolypPVTSlots(nn.Module):
         elif ablation != "wo_a":
             self.ca, self.sa = baseline.ca, baseline.sa
         if a_f2:
-            if a2_variant == "adaptive_scale":
+            if a2_variant == "regional_scale":
+                from .regional_coupled_abc import RegionalScaleA
+                self.a2 = RegionalScaleA(128)
+            elif a2_variant == "adaptive_scale":
                 from .adaptive_scale_a import AdaptiveScaleA
                 self.a2 = AdaptiveScaleA(128, expansion=2)
             elif a2_variant == "joint_key_cross_attention":
@@ -237,7 +248,11 @@ class PolypPVTSlots(nn.Module):
                 self.a2 = BalancedStarA(128)
             else:
                 self.a2 = SpatialContextA(128, residual=a_residual)
-        if b and b_variant == "interleaved_multiscale":
+        if b and b_variant == "local_state_coupled":
+            from .regional_coupled_abc import LocalStateCoupledB
+            self.b3 = LocalStateCoupledB(32, d_state, d_conv, expand, backend)
+            self.b4 = LocalStateCoupledB(32, d_state, d_conv, expand, backend)
+        elif b and b_variant == "interleaved_multiscale":
             from .interleaved_multiscale_b import InterleavedMultiscaleB
             self.b3 = InterleavedMultiscaleB(32, d_state, d_conv, expand, backend, residual=b_residual)
             self.b4 = InterleavedMultiscaleB(32, d_state, d_conv, expand, backend, residual=b_residual)
@@ -274,6 +289,9 @@ class PolypPVTSlots(nn.Module):
             self.b3, self.b4 = nn.Identity(), nn.Identity()
         if ablation == "wo_c":
             self.SAM = PlainConcatC(32)
+        elif c and c_variant == "bidirectional_neighborhood":
+            from .regional_coupled_abc import BidirectionalNeighborhoodC
+            self.SAM = BidirectionalNeighborhoodC(32)
         elif c and c_variant == "bidirectional_local":
             from .local_interaction_c import BidirectionalLocalC
             self.SAM = BidirectionalLocalC(32)
